@@ -5,9 +5,11 @@
 
 ## 环境 × 组件矩阵
 
+> **L2 列的读法**：`retired` = 上游已内建、本插件不打补丁（**当前默认态**，正常）；`✅` 指「在该环境下补丁可正常应用」，只在旧宿主上才会实际发生。
+
 | 环境 | L2 加载器隔离补丁 | L3 客户端垫片 | L4 doctor | 备注 |
 |---|---|---|---|---|
-| **Linux（DSHBox）**（PRoot Debian 13 + 上游 dsh 0.2.2-rc.5，`/opt/dshapp/runtime`） | ✅ 宿主树自动探测命中；rc.5 与 rc.3 字节相同 ⇒ `retired`（2026-11-22 实测 `--check` 退出 0） | ✅ 真机：注入顺序、`__DSH_COMPAT_STATUS__`、client bundle 进组合 URL（2026-11-22） | ✅ 真机 12 插件 FAIL 0（2026-11-22） | 现役主环境；客户端 tab 已上线 |
+| **Linux（DSHBox）**（PRoot Debian 13 + 上游 dsh，`/opt/dshapp/runtime`） | 宿主树自动探测命中；0.2.2-rc.3/rc.5（同字节）与 0.2.3-alpha.2（结构判据）均判 `retired`（2026-11-29 实测 `--check` 退出 0） | ✅ 真机：注入顺序、`__DSH_COMPAT_STATUS__`、client bundle 进组合 URL；浏览器实测 tab/详情段落（2026-11-29） | ✅ 真机 13 插件 FAIL 0 | 现役主环境；L2 空转、主力是 L3+L4 |
 | **Termux**（termux-dsh，已归档 2026-11-21） | ✅ 全局树 `--node-modules`；0.2.2 锚点已重生成并实测 apply/revert 字节一致（2026-11-07） | ✅ 真机冒烟：注入顺序、6 痕迹、selfcheck ready（2026-11-01） | ✅ android→linux 映射 PASS（2026-10-31） | 历史环境；termux-dsh 归档后仍可用（探测含 `dsh-termux/node_modules` 布局） |
 | **Linux 桌面**（官方 dsh / npm 全局装） | ✅ 自动探测（`DSH_INSTALL_DIR` / `argv[1]` / 标准 npm -g 根）+ 合成树单测；无独立真机 | ✅ 纯 host 注入，与环境无关 | 🟡 doctor 本体跨平台，未在独立桌面 Linux 实跑 | 无 dsh 树时 L2 自检静默跳过 |
 | **macOS** | 🟡 同上（候选根一致） | ✅ | 🟡 同上 | 同 Linux 桌面 |

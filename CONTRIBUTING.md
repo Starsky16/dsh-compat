@@ -7,23 +7,25 @@
 | 层 | 职责 | 归谁 |
 |---|---|---|
 | L1 平台层 | Android 宿主补丁（对任何插件生效） | [termux-dsh](https://github.com/Starsky16/termux-dsh) `patches/core/` |
-| L2 加载器层 | 单插件加载失败不连坐整页 | **本仓** `patches/compat/` + `bin/patch.mjs`（2026-10-31 D8 起） |
+| L2 加载器层 | 单插件加载失败不连坐整页（**上游 `0.2.2-rc.3` 起已内建，本仓默认 `retired` 不打补丁，只留哨兵**） | **本仓** `patches/compat/` + `bin/patch.mjs`（2026-10-31 D8 起） |
 | L3 客户端垫片 | polyfill + 全局 CSS（弹层实色、低功耗） | 本仓 `lib/index.js` + `css/` |
 | L4 安装门禁 | 声明与依赖可达性检查、可回滚 | 本仓 `bin/doctor.mjs` |
 
 **契约**：插件自己**声明**的平台（`dsh.client.platform`、`os`/`cpu`、原生可选依赖）为判据。声明支持 Linux/web 的插件必须「装得上、加载不连坐、失败可见可回滚」；**不承诺**插件业务逻辑本身正确（那是上游 bug）。
 
-## 当前状态（2026-11-01）
+## 当前状态（2026-11-29）
 
 | 组件 | 状态 | 说明 |
 |---|---|---|
-| L2 隔离补丁 `patches/compat/` + `bin/patch.mjs` | ✅ 真机验证 | A 毒化代理 + `start()` 逐条目 catch + **B2（audit 前清 FAILED 条目）**；三态对照实测通过。Termux 打全局树，升级覆盖由 `bin/selfcheck.mjs` 只告警兜底 |
-| L3 垫片 `lib/index.js` + `css/` | ✅ 真机冒烟通过 | 纯 host 注入：polyfill 脚本 prepend + 全局 CSS 把菜单材质锁死为不透明；含激活自检（方案 C）。`dsh.bundle.patch` 已声明，`dsh plugin add` 即挂载 |
-| L4 门禁 `bin/doctor.mjs` | ✅ 可用 | WIN 实跑 desktop profile 全 PASS；fixture 矩阵全符合；Termux 真实插件 4/4 PASS |
-| T7 启动自检 `bin/selfcheck.mjs` | ✅ 接线完成 | sha256 校验补丁目标；未打/漂移/缺失时 stderr 告警、退出码恒 0。T7B wrapper（termux-dsh `~/bin/dsh`）已接线；方案 C 已并入 L3 激活路径 |
+| L2 隔离补丁 `patches/compat/` + `bin/patch.mjs` | ⚠️ **`retired`（默认不再打）** | 上游 `0.2.2-rc.3` 起已内建逐条目 catch、audit/B2 迁出该包 ⇒ manifest 判 `retired`，不写字节。判据 = 哈希数组 + 结构签名。保留价值是**哨兵**（上游若回退则报 `drift`）与**旧宿主可打** |
+| L3 垫片 `lib/index.js` + `lib/client.js` + `css/` | ✅ 真机 + 浏览器实测 | host 半区：polyfill prepend、`opaque.css` 锁菜单不透明、`perf.css` 触屏降耗、注入 `__DSH_COMPAT_STATUS__`；client 半区：`plugins.tab` + `plugins.detail.badge` + `plugins.detail.section` |
+| L4 门禁 `bin/doctor.mjs` | ✅ 可用 | 薄 CLI + `lib/doctor-core.mjs`；含 L2 段与 `--json`。真机 13 插件 FAIL 0 |
+| T7 启动自检 `bin/selfcheck.mjs` | ✅ | sha256/结构判据校验补丁目标；未打/漂移/缺失时 stderr 告警、退出码恒 0；探测不到宿主树时明说「未找到」 |
 | 勘察报告 | ✅ | `docs/spike-loader-isolation.md`（rc.3 静态 + Termux rc.5 真机） |
 
 ## L2 加载器隔离补丁
+
+> **当前默认状态是 `retired`（退役）**，不是「已打补丁」。dsh `0.2.2-rc.3` 起上游已内建逐条目隔离，本补丁不再需要；下表与命令只在**旧宿主**或**上游回退**时才用得上。当前生效的主力是 L3 与 L4。
 
 ### 命令
 
@@ -56,14 +58,21 @@ node bin/patch.mjs --apply --node-modules "$NM" --allow-drift --force
   - 旧实现只认 `dsh-termux/node_modules` 一种布局，在非 Termux 环境会静默 `skip`，导致 L2 自检与 doctor 全部失效（2026-11-22 在 DSHBox 上实测到的假阴性根因）。
 - 代价是 **升级 dsh 后补丁被覆盖**，由 `bin/selfcheck.mjs` 只告警兜底（不自动重打、不拒绝启动）；termux-dsh 的 deb postinst 会 best-effort 重打（tdsh.5 起）。
 - `--allow-drift --force`：默认对 `pristine_sha256` / `patched_sha256` 硬拒绝；两参数同给时，只有 hunk 锚点仍能匹配才强打，跳过 patched 哈希校验，`--revert` 从 `.orig` 原样恢复。**只在确认上游只是小改、且事后会验页面时用。**
-- 清单：`patches/compat/manifest.json` 锁 `pristine_sha256` / `patched_sha256` / `retired.sha256` 三档。补丁字节锚定 **0.2.2-rc.1**（pristine `74e834b8…`，patched `37be3ba1…`）；**0.2.2-rc.3 起上游已内建 `start()` 逐条目 catch，且 audit/B2 目标代码迁出该包 ⇒ 登记为 `retired`**（rc.3 与 rc.5 的 `client.js` 字节相同，`fc491b97…`），命中即「无需补丁」，不判漂移。其他版本哈希不匹配即拒绝。
+- 清单：`patches/compat/manifest.json` 锁三个态 —— `pristine_sha256`、`patched_sha256`、`retired`。补丁字节锚定 **0.2.2-rc.1**（pristine `74e834b8…`，patched `37be3ba1…`）；**0.2.2-rc.3 起上游已内建 `start()` 逐条目 catch，且 audit/B2 目标代码迁出该包 ⇒ 登记为 `retired`**，命中即「无需补丁」，不判漂移。
+- **`retired` 用两级判据**（2026-11-29 起，`bin/patch.mjs` 的 `matchRetired()`）：
+  1. **哈希快路径**：`retired.sha256` 是**数组**，已知版本的字节命中即退役（rc.3 与 rc.5 的 `client.js` 字节相同，`fc491b97…`）；
+  2. **结构判据**：`retired.signature` —— `must` 里的特征**全部出现**、`mustNot` 里的特征**一个都不出现**。用于认「上游重构了字节但语义没变」的版本：`0.2.3-alpha.2`（`807ae97a…`）就是靠这条判出 retired 的。
+     - `mustNot` 必须写**调用形态**（本仓用 `audit(`）而不是裸词 `audit`：裸词在注释里出现就会误判回 drift（实测踩过）。
+     - 特征缺失一律回 `drift`，**不做猜测**——宁可让人看一眼，也不误判成「无需补丁」。
+  - 这条设计的由来：单哈希方案下，上游每重构一次 `client.js` 就 drift 一次、要手工追哈希（0.2.3-alpha.2 踩到）。
 - 补丁内容（A + 隔离 + B2）：
   - `makeRequire` 未命中返回**毒化代理**（使用即抛，带 `[dsh-compat]` 与缺失 spec 的归因），不再击穿整个 `start()`；
   - `start()` 的 `Promise.all` 改**逐条目 catch**，import 期失败就地移除并 `console.error`；
   - **B2**：`await loader.await()` 之后、boot audit 之前，把 `fiber.state === FAILED` 且属于 `this.desired.plugins` 的条目 `loader.remove()`——毒化代理把失败从 import 期推迟到激活期，`create()` 不抛，单靠 catch 捕不到，必须靠 B2 清掉，否则 audit 仍整页崩。
 - 应用器由本仓 `bin/patch.mjs` 自己解析 unified diff，不依赖 `patch` / `git apply`（WIN 上 `git apply` 会按 `core.autocrlf` 把 LF 写成 CRLF）；写文件走临时文件 + rename，不写穿 pnpm 的硬链接。
 - 真机结论（2026-10-31 Termux rc.5）：pristine 整页崩 → L2 单独仍崩（`import failed: …` 变 `failed`）→ **L2 + B2 页面正常挂载**，插件页显示完整归因。三态实测过程见 `docs/spike-loader-isolation.md` §3「现行代码已有的隔离要素」末段。
-- 平台边界：**WIN 只上 L3+L4**——dsh 核心在 `app.asar` 内不可写。目标树已定：Termux 打全局树（全新 profile 不物化 `@deepseek-ai/*`，宿主直走全局树）。
+- 平台边界：**WIN 只上 L3+L4**——dsh 核心在 `app.asar` 内不可写。
+- **当前判据与「哨兵」定位**：L2 保留在仓里主要是**发现上游回退**——若哪天 `dsh-client-modules` 又改成「失败即连坐」，`patch --check` / `selfcheck` / 兼容性 tab 会立刻报 `drift`，而不是等页面白屏。旧宿主（`0.2.2-rc.1`）装同一份插件时补丁照旧可打。
 
 ### 环境变量开关（L3 激活自检）
 
