@@ -243,3 +243,136 @@ test("CLI：显式 --profile 优先于自动探测（不被宿主树抢走）", 
 		rmSync(nm, { recursive: true, force: true });
 	}
 });
+
+// ─────────── retired 结构判据：上游改字节但语义没变时不再 drift ───────────
+
+/** 造一棵树 + 一份带结构签名的清单。 */
+function sigFixture(clientText, { retiredSha } = {}) {
+	const nm = mkdtempSync(join(tmpdir(), "dsh-l2-sig-"));
+	const lib = join(nm, "@deepseek-ai", "dsh-client-modules", "lib");
+	mkdirSync(lib, { recursive: true });
+	writeFileSync(join(lib, "client.js"), clientText);
+	const manifestPath = join(nm, "manifest.json");
+	writeFileSync(
+		manifestPath,
+		JSON.stringify({
+			schema: 1,
+			targets: [{
+				id: "t",
+				pkg: "@deepseek-ai/dsh-client-modules",
+				rel: "lib/client.js",
+				patch: "p.patch",
+				create: false,
+				pristine_sha256: sha256("pristine"),
+				patched_sha256: sha256("patched"),
+				retired: {
+					upstream: "0.2.3-alpha.2",
+					sha256: retiredSha ?? sha256("never-matches"),
+					signature: {
+						must: ["this.create(loader,id).catch("],
+						mustNot: ["audit("],
+					},
+				},
+			}],
+		}),
+	);
+	return { nm, manifestPath };
+}
+
+test("retired 结构判据：上游换了字节但语义仍是「已内建」→ retired 而不是 drift", () => {
+	const text = "async start(){await Promise.all(this.desired.plugins.map(async({id})=>{await this.create(loader,id).catch(error=>{loader.ctx.logger.error(error)})}))}";
+	const { nm, manifestPath } = sigFixture(text);
+	try {
+		const status = l2Status({ nodeModules: nm, manifestPath });
+		assert.equal(status.state, "retired");
+		assert.equal(status.retired, true);
+	} finally {
+		rmSync(nm, { recursive: true, force: true });
+	}
+});
+
+test("retired 结构判据：缺逐条目 catch（旧版需补丁）→ 仍是 drift，不被误判", () => {
+	const text = "async start(){await Promise.all(this.desired.plugins.map(async({id})=>this.create(loader,id)))}";
+	const { nm, manifestPath } = sigFixture(text);
+	try {
+		assert.equal(l2Status({ nodeModules: nm, manifestPath }).state, "drift");
+	} finally {
+		rmSync(nm, { recursive: true, force: true });
+	}
+});
+
+test("retired 结构判据：audit 又回到该包（B2 可能重新需要）→ 仍是 drift", () => {
+	const text = "async start(){await this.create(loader,id).catch(e=>{})} boot audit()";
+	const { nm, manifestPath } = sigFixture(text);
+	try {
+		assert.equal(l2Status({ nodeModules: nm, manifestPath }).state, "drift");
+	} finally {
+		rmSync(nm, { recursive: true, force: true });
+	}
+});
+
+test("retired 结构判据：哈希快路径仍优先（已登记的版本不必读签名）", () => {
+	const { nm, manifestPath } = sigFixture("retired-bytes", { retiredSha: sha256("retired-bytes") });
+	try {
+		const status = l2Status({ nodeModules: nm, manifestPath });
+		assert.equal(status.state, "retired");
+	} finally {
+		rmSync(nm, { recursive: true, force: true });
+	}
+});
+
+test("retired 哈希支持数组（多版本字节共存）", () => {
+	const nm = mkdtempSync(join(tmpdir(), "dsh-l2-multi-"));
+	try {
+		const lib = join(nm, "@deepseek-ai", "dsh-client-modules", "lib");
+		mkdirSync(lib, { recursive: true });
+		writeFileSync(join(lib, "client.js"), "second-generation");
+		const manifestPath = join(nm, "manifest.json");
+		writeFileSync(manifestPath, JSON.stringify({
+			targets: [{
+				id: "t", pkg: "@deepseek-ai/dsh-client-modules", rel: "lib/client.js",
+				patch: "p.patch", create: false,
+				pristine_sha256: sha256("p"), patched_sha256: sha256("q"),
+				retired: { upstream: "0.2.3-alpha.2", sha256: [sha256("first-generation"), sha256("second-generation")] },
+			}],
+		}));
+		assert.equal(l2Status({ nodeModules: nm, manifestPath }).state, "retired");
+	} finally {
+		rmSync(nm, { recursive: true, force: true });
+	}
+});
+
+test("retired 结构判据：mustNot 只认调用形态，注释里提到不算（防脆弱误判）", () => {
+	const base = "async start(){await this.create(loader,id).catch(e=>{loader.ctx.logger.error(e)})}";
+	const withComment = `${base}\n// audit hook moved to host\n`;
+	const withCall = `${base}\nawait this.audit();\n`;
+
+	const ok = sigFixture(base);
+	try {
+		assert.equal(l2Status({ nodeModules: ok.nm, manifestPath: ok.manifestPath }).state, "retired");
+	} finally {
+		rmSync(ok.nm, { recursive: true, force: true });
+	}
+
+	const commented = sigFixture(withComment);
+	try {
+		assert.equal(
+			l2Status({ nodeModules: commented.nm, manifestPath: commented.manifestPath }).state,
+			"retired",
+			"注释里的 audit 字样不得触发 drift",
+		);
+	} finally {
+		rmSync(commented.nm, { recursive: true, force: true });
+	}
+
+	const called = sigFixture(withCall);
+	try {
+		assert.equal(
+			l2Status({ nodeModules: called.nm, manifestPath: called.manifestPath }).state,
+			"drift",
+			"真出现 audit( 调用说明 B2 可能重新需要，必须回 drift",
+		);
+	} finally {
+		rmSync(called.nm, { recursive: true, force: true });
+	}
+});

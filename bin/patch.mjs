@@ -137,6 +137,29 @@ export function resolveProfile(value) {
 	return join(dshHome, "profiles", expanded);
 }
 
+/**
+ * 判定目标是否处于「已退役」态。
+ *
+ * 两级判据（2026-11-22 起，修「上游改字节就 drift」）：
+ *  ① 哈希快路径：`retired.sha256` 可以是字符串或数组，命中即退役（已实测过的版本）；
+ *  ② 结构判据：`retired.signature.must` 全部出现、`mustNot` 全部不出现。
+ *     用来认「上游换了字节但语义没变」的新版本（如 0.2.3-alpha.2 只是重构了 start()）。
+ *     ⚠️ 结构判据只描述「补丁不该再打」的充分特征，不做猜测：缺特征一律回 drift。
+ * @returns {string|null} 命中时返回原因，否则 null
+ */
+export function matchRetired(retired, got, text) {
+	const hashes = Array.isArray(retired.sha256) ? retired.sha256 : [retired.sha256];
+	if (hashes.includes(got)) return `上游 ${retired.upstream} 已无需补丁（退役）`;
+	const sig = retired.signature;
+	if (sig === undefined) return null;
+	const must = Array.isArray(sig.must) ? sig.must : [];
+	const mustNot = Array.isArray(sig.mustNot) ? sig.mustNot : [];
+	if (must.length === 0) return null;
+	if (!must.every((needle) => text.includes(needle))) return null;
+	if (mustNot.some((needle) => text.includes(needle))) return null;
+	return `上游已内建补丁语义（结构判据命中，退役；${retired.upstream} 起）`;
+}
+
 /** 0 skip / 1 create / 2 pristine / 3 patched / 4 drift */
 export function inspect(target, nodeModules) {
 	const pkgDir = join(nodeModules, target.pkg);
@@ -147,9 +170,11 @@ export function inspect(target, nodeModules) {
 		return { state: "skip", why: "not installed", file: pkgFile };
 	}
 	const file = realpathSync(pkgFile);
-	const got = sha256(readFileSync(file, "utf8"));
-	if (target.retired !== undefined && got === target.retired.sha256) {
-		return { state: "retired", why: `上游 ${target.retired.upstream} 已无需补丁（退役）`, file, got };
+	const text = readFileSync(file, "utf8");
+	const got = sha256(text);
+	if (target.retired !== undefined) {
+		const retired = matchRetired(target.retired, got, text);
+		if (retired !== null) return { state: "retired", why: retired, file, got };
 	}
 	if (got === target.pristine_sha256) return { state: "pristine", why: "pristine", file, got };
 	if (got === target.patched_sha256) return { state: "patched", why: "patched", file, got };
